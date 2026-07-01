@@ -344,6 +344,57 @@ public class UsuarioConfiguration : IEntityTypeConfiguration<Usuario>
 }
 ```
 
+#### Siembra de Base de Datos con Bogus (`Infrastructure/Data/DbInitializer.cs`):
+```csharp
+using Bogus;
+using Microsoft.EntityFrameworkCore;
+using Api.Domain.Entities;
+using Api.Domain.ValueObjects;
+
+namespace Api.Infrastructure.Data;
+
+public static class DbInitializer
+{
+    public static async Task SeedAsync(ApplicationDbContext context)
+    {
+        await context.Database.EnsureCreatedAsync();
+
+        if (await context.Usuarios.AnyAsync())
+        {
+            return;
+        }
+
+        var faker = new Faker("es");
+        var usuarios = new List<Usuario>();
+        var emailsGenerados = new HashSet<string>();
+
+        for (int i = 0; i < 20; i++)
+        {
+            string emailString;
+            do
+            {
+                emailString = faker.Internet.Email();
+            } 
+            while (emailsGenerados.Contains(emailString));
+
+            emailsGenerados.Add(emailString);
+
+            var usuario = new Usuario(
+                Guid.NewGuid(),
+                faker.Name.FirstName(),
+                faker.Name.LastName(),
+                Email.From(emailString)
+            );
+
+            usuarios.Add(usuario);
+        }
+
+        context.Usuarios.AddRange(usuarios);
+        await context.SaveChangesAsync();
+    }
+}
+```
+
 ---
 
 ## 5. Capa de Presentación (Controladores / API Endpoints)
@@ -388,38 +439,53 @@ public class UsuariosController(ISender sender) : ControllerBase
 
 Para mantener el `Program.cs` limpio y modular, se recomienda crear métodos de extensión para registrar cada capa de la arquitectura.
 
-### Ejemplo:
+### Ejemplo Real:
 
 ```csharp
-using Microsoft.EntityFrameworkCore;
 using FluentValidation;
 using Api.Application.Abstractions;
 using Api.Infrastructure.Data;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 1. Registro de Controladores y OpenAPI
-builder.Services.AddControllers();
-builder.Services.AddOpenApi();
+// 1. Registro de base de datos con la integración de Aspire SQL Server Client
+builder.AddSqlServerDbContext<ApplicationDbContext>("bd");
 
-// 2. Registro de Infraestructura (Base de datos referenciada por Aspire)
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("bd")));
+// Registrar la interfaz para desacoplamiento arquitectónico
 builder.Services.AddScoped<IApplicationDbContext>(provider => 
     provider.GetRequiredService<ApplicationDbContext>());
 
-// 3. Registro de Aplicación (MediatR y FluentValidation)
-builder.Services.AddMediatR(cfg => {
+// 2. Registro de MediatR
+builder.Services.AddMediatR(cfg => 
+{
     cfg.RegisterServicesFromAssembly(typeof(Program).Assembly);
-    // Aquí se pueden agregar PipelineBehaviors para validación automática
 });
+
+// 3. Registro de FluentValidation
 builder.Services.AddValidatorsFromAssembly(typeof(Program).Assembly);
+
+// 4. Registro de Controladores y OpenAPI
+builder.Services.AddControllers();
+builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
+// 5. Inicialización y Siembra de Semillas en la Base de Datos (Development Mode)
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    
+    using var scope = app.Services.CreateScope();
+    var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    try
+    {
+        await DbInitializer.SeedAsync(dbContext);
+    }
+    catch (Exception ex)
+    {
+        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+        logger.LogError(ex, "Ocurrió un error al sembrar la base de datos.");
+    }
 }
 
 app.UseHttpsRedirection();
