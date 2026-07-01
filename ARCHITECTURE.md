@@ -26,6 +26,7 @@ Api/
 │   └── Features/                   # Vertical Slices (Archivos únicos por caso de uso)
 │       └── Usuarios/               # Módulo de Usuarios
 │           ├── CrearUsuario.cs     # Archivo único: Command, Validator, Handler
+│           ├── ObtenerUsuarioPorId.cs # Archivo único: Query, Handler, DTO
 │           └── ObtenerUsuarios.cs  # Archivo único: Query, Handler, DTO
 │
 ├── Infrastructure/                 # Capa de Infraestructura (Implementaciones Externas)
@@ -479,3 +480,113 @@ Al crear nuevas funciones (Vertical Slices):
 2. **Infraestructura (Datos)**: Crea la configuración de base de datos (`IEntityTypeConfiguration`) y aplica una nueva migración de EF Core si es necesario.
 3. **Aplicación (CQRS)**: Crea una carpeta dentro de `Application/Features/{NombreModulo}/{Operacion}/` y añade el Command/Query, Handler y Validator.
 4. **Controlador/Endpoint**: Expón el endpoint de la API llamando a `ISender.Send` con el comando/consulta correspondiente.
+
+---
+
+## 8. Estrategia de Pruebas de Integración (Testing de Features)
+
+Para garantizar la calidad de la aplicación y el correcto funcionamiento de las rebanadas verticales (Vertical Slices) interactuando con la base de datos real, se implementa una infraestructura de pruebas de integración robusta basada en **.NET Aspire, NUnit, Microsoft.AspNetCore.Mvc.Testing (MVC Testing)** y **Respawn**.
+
+### Arquitectura de Pruebas
+
+```mermaid
+graph TD
+    subgraph Api.Tests
+        NUnit[NUnit Test Runner] --> AssemblySetup[TestAssemblySetup]
+        AssemblySetup --> Factory[WebApplicationFactory]
+        AssemblySetup --> Respawn[Respawner]
+    end
+    subgraph Api.Tests.AppHost
+        AppHost[Aspire Distributed Application] --> SQL[SqlServer Container]
+    end
+    Factory -->|Usa Connection String| SQL
+    Respawn -->|Limpia Tablas| SQL
+```
+
+### Componentes Clave de Testing
+
+1. **Unificación de Configuración (`Setup/IntegrationTestBase.cs`)**:
+   - Todo el código de infraestructura, orquestación y ciclo de vida de los tests se encuentra unificado en un solo archivo físico [IntegrationTestBase.cs](file:///C:/Users/Jesus/Desktop/Testing/Api.Tests/Setup/IntegrationTestBase.cs) en la carpeta `Setup/`, aislando completamente la plomería técnica de los tests reales.
+   - **`TestAssemblySetup`**:
+     - Decorado con `[SetUpFixture]`, inicializa los recursos del AppHost de pruebas (`extern alias TestsAppHost`) usando `DistributedApplicationTestingBuilder`, configurando la variable de entorno `ConnectionStrings__bd` y aplicando políticas de reintentos para SQL Server y Respawn.
+   - **`IntegrationTestBase`**:
+     - Clase abstracta de la cual heredan todos los tests. Ejecuta el reinicio rápido de tablas vía Respawn y gestiona un `IServiceScope` por cada prueba para resolver el pipeline de MediatR (`ISender`) de forma limpia.
+
+2. **Factories de Datos Fake (`Factories/`)**:
+   - Para evitar datos hardcodeados y acoplamientos, la generación de objetos de prueba y comandos se aísla en la clase `UsuarioTestDataFactory.cs` dentro de `Api.Tests/Factories/` haciendo uso de **Bogus** con localización en español.
+
+3. **Aserciones Semánticas (`Shouldly`)**:
+   - Se utiliza **Shouldly** para aserciones legibles y fluidas que proveen mensajes de error sumamente descriptivos en caso de fallo (e.g., `.ShouldBe()`, `.ShouldNotBe()`, `.Should.ThrowAsync()`).
+
+### Separación de Tests de Comandos y Consultas (Queries) y Edge Cases
+
+Para mantener la claridad y seguir los principios de CQRS, las pruebas de integración se dividen según su naturaleza en subcarpetas `Commands/` y `Queries/` dentro de cada Feature (por ejemplo, `Api.Tests/Features/Usuarios/Commands/` y `Api.Tests/Features/Usuarios/Queries/`).
+
+Además, se deben diseñar pruebas para casos extremos (edge cases), tales como duplicidad de correos (incluyendo diferencias de mayúsculas/minúsculas y espacios en blanco), formatos incorrectos, longitudes máximas y comportamiento en base de datos vacía.
+
+#### Ejemplo de Test de Comando (`Api.Tests/Features/Usuarios/Commands/CrearUsuarioTests.cs`):
+
+```csharp
+[TestFixture]
+public class CrearUsuarioTests : IntegrationTestBase
+{
+    [Test]
+    public async Task CrearUsuario_ConDatosValidos_DebeGuardarEnBaseDeDatos()
+    {
+        // Arrange
+        var command = UsuarioTestDataFactory.GenerarCrearUsuarioCommand();
+
+        // Act
+        var usuarioId = await Sender.Send(command);
+
+        // Assert
+        usuarioId.ShouldNotBe(Guid.Empty);
+        await ExecuteDbContextAsync(async dbContext =>
+        {
+            var usuario = await dbContext.Usuarios.FirstOrDefaultAsync(u => u.Id == usuarioId);
+            usuario.ShouldNotBeNull();
+            usuario.Nombre.ShouldBe(command.Nombre);
+        });
+    }
+
+    [Test]
+    public async Task CrearUsuario_ConEmailDuplicadoPorEspaciosYMayusculas_DebeDetectarloYLanzarException()
+    {
+        // Arrange (Edge Case)
+        var command1 = UsuarioTestDataFactory.GenerarCrearUsuarioCommand(email: "juan.perez@example.com");
+        var command2 = UsuarioTestDataFactory.GenerarCrearUsuarioCommand(email: "  JUAN.PEREZ@Example.com   ");
+
+        await Sender.Send(command1);
+
+        // Act & Assert
+        var ex = await Should.ThrowAsync<InvalidOperationException>(async () =>
+        {
+            await Sender.Send(command2);
+        });
+
+        ex.Message.ShouldContain("ya está registrado");
+    }
+}
+```
+
+#### Ejemplo de Test de Consulta / Query (`Api.Tests/Features/Usuarios/Queries/ObtenerUsuariosTests.cs`):
+
+```csharp
+[TestFixture]
+public class ObtenerUsuariosTests : IntegrationTestBase
+{
+    [Test]
+    public async Task ObtenerUsuarios_CuandoNoHayUsuarios_DebeRetornarListaVacia()
+    {
+        // Arrange - La base de datos es vaciada por Respawn al iniciar la prueba
+        
+        // Act
+        var query = new ObtenerUsuariosQuery();
+        var usuarios = await Sender.Send(query);
+
+        // Assert
+        usuarios.ShouldNotBeNull();
+        usuarios.ShouldBeEmpty();
+    }
+}
+```

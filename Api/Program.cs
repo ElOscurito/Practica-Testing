@@ -10,6 +10,7 @@ builder.AddSqlServerDbContext<ApplicationDbContext>("bd");
 builder.Services.AddMediatR(cfg => 
 {
     cfg.RegisterServicesFromAssembly(typeof(Program).Assembly);
+    cfg.AddOpenBehavior(typeof(Api.Application.Behaviors.ValidationBehavior<,>));
 });
 
 // 3. Registro de FluentValidation
@@ -44,3 +45,5 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+public partial class Program { }
