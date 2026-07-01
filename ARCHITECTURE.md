@@ -1,0 +1,440 @@
+# Arquitectura Limpia en un Solo Proyecto con CQRS y Vertical Slices
+
+Esta guía define las instrucciones de diseño, la estructura de carpetas y las convenciones de codificación para el proyecto API. El desarrollo sigue los principios de **Clean Architecture** (Arquitectura Limpia) adaptados a un enfoque de **un solo proyecto** (.NET Web API) y organizados mediante **CQRS y Vertical Slices (Rebanadas Verticales)** en la capa de aplicación.
+
+---
+
+## 1. Estructura General del Proyecto
+
+En lugar de utilizar múltiples proyectos de biblioteca de clases (.csproj), todas las capas residen dentro del proyecto `Api` principal, estructuradas mediante carpetas principales. Esto simplifica las dependencias, reduce la fricción de compilación y acelera el desarrollo, manteniendo el desacoplamiento lógico.
+
+La estructura de carpetas recomendada dentro del proyecto `Api` es la siguiente:
+
+```text
+Api/
+│
+├── Domain/                         # Capa de Dominio (Cero dependencias externas)
+│   ├── Common/                     # Entidades base, Value Objects base
+│   ├── Entities/                   # Entidades de negocio
+│   ├── ValueObjects/               # Objetos de Valor (inmutables)
+│   ├── Exceptions/                 # Excepciones específicas del dominio
+│   └── Events/                     # Eventos de dominio
+│
+├── Application/                    # Capa de Aplicación (Lógica de Negocio y CQRS)
+│   ├── Abstractions/               # Interfaces (Interfaces de Repositorios, Servicios, etc.)
+│   ├── Behaviors/                  # Pipelines de MediatR (Validación, Logging, Transacciones)
+│   └── Features/                   # Vertical Slices (Agrupadas por característica/entidad)
+│       └── Users/                  # Ejemplo: Dominio de Usuarios
+│           ├── CreateUser/         # Comando para crear un usuario (Vertical Slice)
+│           │   ├── CreateUserCommand.cs
+│           │   ├── CreateUserCommandHandler.cs
+│           │   ├── CreateUserValidator.cs
+│           │   └── CreateUserResponse.cs
+│           ├── GetUserById/        # Consulta por ID
+│           └── ...
+│
+├── Infrastructure/                 # Capa de Infraestructura (Implementaciones Externas)
+│   ├── Data/                       # Persistencia de Datos (EF Core, Dapper)
+│   │   ├── ApplicationDbContext.cs
+│   │   ├── Configurations/         # Mapeos de EF Core (IEntityTypeConfiguration)
+│   │   └── Migrations/             # Migraciones de la Base de Datos
+│   ├── Services/                   # Servicios externos (Email, Almacenamiento, Reloj)
+│   └── Authentication/             # Seguridad, JWT, etc.
+│
+├── Controllers/ o Endpoints/       # Capa de Presentación (Rutas API, Controladores)
+│   └── UsersController.cs          # Controladores que despachan comandos/consultas a MediatR
+│
+├── Program.cs                      # Configuración de dependencias y pipeline HTTP
+└── Api.csproj
+```
+
+---
+
+## 2. Capa de Dominio (`Domain/`)
+
+Es el núcleo de la aplicación. **No debe tener dependencias** de ninguna librería externa (salvo excepciones muy justificadas) ni de otras carpetas de la aplicación. Contiene las reglas de negocio puras.
+
+### Reglas Clave:
+- **Entidades (`Entities/`)**: Objetos con una identidad única y un ciclo de vida. Sus estados se modifican a través de métodos de negocio, evitando propiedades de tipo set público (usar `private set` o encapsulación).
+- **Objetos de Valor (`ValueObjects/`)**: Objetos sin identidad propia, definidos únicamente por sus propiedades. Son inmutables.
+- **Eventos de Dominio (`Events/`)**: Hechos que han ocurrido en el dominio y que son de interés para otras partes del sistema.
+
+### Ejemplo de Estructura de Dominio:
+
+#### Objeto de Valor Base (`Domain/Common/ValueObject.cs`):
+```csharp
+namespace Api.Domain.Common;
+
+public abstract class ValueObject : IEquatable<ValueObject>
+{
+    public abstract IEnumerable<object> GetEqualityComponents();
+
+    public override bool Equals(object? obj)
+    {
+        if (obj is null || obj.GetType() != GetType()) return false;
+        return GetEqualityComponents().SequenceEqual(((ValueObject)obj).GetEqualityComponents());
+    }
+
+    public override int GetHashCode()
+    {
+        return GetEqualityComponents()
+            .Select(x => x?.GetHashCode() ?? 0)
+            .Aggregate((x, y) => x ^ y);
+    }
+
+    public bool Equals(ValueObject? other) => Equals(obj: other);
+
+    public static bool operator ==(ValueObject? left, ValueObject? right) => Equals(left, right);
+    public static bool operator !=(ValueObject? left, ValueObject? right) => !Equals(left, right);
+}
+```
+
+#### Entidad Base (`Domain/Common/Entity.cs`):
+```csharp
+namespace Api.Domain.Common;
+
+public abstract class Entity<TId>
+{
+    public TId Id { get; protected set; } = default!;
+    
+    private readonly List<IDomainEvent> _domainEvents = [];
+    public IReadOnlyCollection<IDomainEvent> DomainEvents => _domainEvents.AsReadOnly();
+
+    public void AddDomainEvent(IDomainEvent domainEvent) => _domainEvents.Add(domainEvent);
+    public void ClearDomainEvents() => _domainEvents.Clear();
+}
+
+public interface IDomainEvent { }
+```
+
+#### Objeto de Valor de Dominio (`Domain/ValueObjects/Email.cs`):
+```csharp
+using System.Text.RegularExpressions;
+using Vogen;
+
+namespace Api.Domain.ValueObjects;
+
+[ValueObject<string>]
+public partial class Email
+{
+    private static readonly Regex EmailRegex = new(
+        @"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static Validation Validate(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return Validation.Invalid("El email no puede estar vacío.");
+
+        if (!EmailRegex.IsMatch(value))
+            return Validation.Invalid("El formato del email es inválido.");
+
+        return Validation.Ok;
+    }
+
+    private static string NormalizeInput(string value) => value.Trim().ToLowerInvariant();
+}
+```
+
+#### Entidad de Dominio (`Domain/Entities/Usuario.cs`):
+```csharp
+using Api.Domain.Common;
+using Api.Domain.ValueObjects;
+
+namespace Api.Domain.Entities;
+
+public sealed class Usuario : Entity<Guid>
+{
+    private Usuario() { }
+
+    public Usuario(Guid id, string nombre, string apellido, Email email)
+    {
+        if (string.IsNullOrWhiteSpace(nombre))
+            throw new ArgumentException("El nombre no puede estar vacío.", nameof(nombre));
+
+        if (string.IsNullOrWhiteSpace(apellido))
+            throw new ArgumentException("El apellido no puede estar vacío.", nameof(apellido));
+
+        ArgumentNullException.ThrowIfNull(email);
+
+        Id = id;
+        Nombre = nombre;
+        Apellido = apellido;
+        Email = email;
+    }
+
+    public string Nombre { get; private set; } = null!;
+    public string Apellido { get; private set; } = null!;
+    public Email Email { get; private set; } = null!;
+
+    public void ActualizarNombreYApellido(string nuevoNombre, string nuevoApellido)
+    {
+        if (string.IsNullOrWhiteSpace(nuevoNombre))
+            throw new ArgumentException("El nombre no puede estar vacío.", nameof(nuevoNombre));
+
+        if (string.IsNullOrWhiteSpace(nuevoApellido))
+            throw new ArgumentException("El apellido no puede estar vacío.", nameof(nuevoApellido));
+
+        Nombre = nuevoNombre;
+        Apellido = nuevoApellido;
+    }
+
+    public void ActualizarEmail(Email nuevoEmail)
+    {
+        ArgumentNullException.ThrowIfNull(nuevoEmail);
+        Email = nuevoEmail;
+    }
+}
+```
+
+---
+
+## 3. Capa de Aplicación (`Application/`)
+
+Contiene los casos de uso del sistema. Se estructura utilizando **CQRS (Command Query Responsibility Segregation)** estructurado en **Vertical Slices**. 
+
+### ¿Qué es una Rebanada Vertical (Vertical Slice)?
+Cada funcionalidad de negocio (por ejemplo, "Crear Usuario", "Actualizar Perfil", "Obtener Detalles de Usuario") se trata como una rebanada vertical independiente que encapsula todo lo necesario para responder a esa petición. En lugar de separar comandos por carpetas generales de comandos y controladores, **todo lo relacionado a un caso de uso vive dentro de la misma carpeta de la característica**.
+
+### Reglas Clave:
+- Usamos **MediatR** para despachar los comandos y las consultas.
+- Usamos **FluentValidation** para la validación de los datos entrantes (Comandos).
+- Las dependencias externas (bases de datos, servicios de correo, etc.) se acceden mediante interfaces definidas en `Application/Abstractions/`.
+
+### Ejemplo de Vertical Slice (`Application/Features/Users/CreateUser`):
+
+#### 1. Comando (`CrearUsuarioCommand.cs`):
+```csharp
+using MediatR;
+
+namespace Api.Application.Features.Usuarios.CrearUsuario;
+
+public record CrearUsuarioCommand(string Nombre, string Apellido, string Email) : IRequest<Guid>;
+```
+
+#### 2. Validador (`CrearUsuarioValidator.cs`):
+```csharp
+using FluentValidation;
+
+namespace Api.Application.Features.Usuarios.CrearUsuario;
+
+public class CrearUsuarioValidator : AbstractValidator<CrearUsuarioCommand>
+{
+    public CrearUsuarioValidator()
+    {
+        RuleFor(x => x.Nombre).NotEmpty().MaximumLength(100);
+        RuleFor(x => x.Apellido).NotEmpty().MaximumLength(100);
+        RuleFor(x => x.Email).NotEmpty().EmailAddress();
+    }
+}
+```
+
+#### 3. Manejador del Comando (`CrearUsuarioCommandHandler.cs`):
+```csharp
+using MediatR;
+using Api.Application.Abstractions;
+using Api.Domain.Entities;
+using Api.Domain.ValueObjects;
+
+namespace Api.Application.Features.Usuarios.CrearUsuario;
+
+public class CrearUsuarioCommandHandler(IApplicationDbContext dbContext) 
+    : IRequestHandler<CrearUsuarioCommand, Guid>
+{
+    public async Task<Guid> Handle(CrearUsuarioCommand request, CancellationToken cancellationToken)
+    {
+        var email = Email.From(request.Email);
+        
+        var usuario = new Usuario(
+            Guid.NewGuid(), 
+            request.Nombre, 
+            request.Apellido, 
+            email);
+        
+        dbContext.Usuarios.Add(usuario);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return usuario.Id;
+    }
+}
+```
+
+---
+
+## 4. Capa de Infraestructura (`Infrastructure/`)
+
+Implementa todos los detalles técnicos que comunican a la aplicación con el exterior: bases de datos, APIs de terceros, criptografía, persistencia de datos.
+
+### Reglas Clave:
+- **Data (`Infrastructure/Data/`)**: Contiene el `DbContext` de Entity Framework Core, las migraciones y las configuraciones de entidades (`IEntityTypeConfiguration`).
+- **Mapeos Relacionales**: Todo el mapeo de base de datos se realiza de forma explícita mediante clases de configuración para evitar ensuciar el Dominio con atributos de persistencia.
+
+### Ejemplo de Infraestructura:
+
+#### Interfaz de Persistencia (`Application/Abstractions/IApplicationDbContext.cs`):
+```csharp
+using Microsoft.EntityFrameworkCore;
+using Api.Domain.Entities;
+
+namespace Api.Application.Abstractions;
+
+public interface IApplicationDbContext
+{
+    DbSet<Usuario> Usuarios { get; }
+    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+```
+
+#### Contexto de EF Core (`Infrastructure/Data/ApplicationDbContext.cs`):
+```csharp
+using Microsoft.EntityFrameworkCore;
+using Api.Application.Abstractions;
+using Api.Domain.Entities;
+
+namespace Api.Infrastructure.Data;
+
+public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options) 
+    : DbContext(options), IApplicationDbContext
+{
+    public DbSet<Usuario> Usuarios => Set<Usuario>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        // Aplica todas las configuraciones de IEntityTypeConfiguration en este assembly
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(ApplicationDbContext).Assembly);
+        base.OnModelCreating(modelBuilder);
+    }
+}
+```
+
+#### Configuración de Entidad (`Infrastructure/Data/Configurations/UsuarioConfiguration.cs`):
+```csharp
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Api.Domain.Entities;
+using Api.Domain.ValueObjects;
+
+namespace Api.Infrastructure.Data.Configurations;
+
+public class UsuarioConfiguration : IEntityTypeConfiguration<Usuario>
+{
+    public void Configure(EntityTypeBuilder<Usuario> builder)
+    {
+        builder.ToTable("Usuarios");
+
+        builder.HasKey(u => u.Id);
+
+        builder.Property(u => u.Nombre)
+            .IsRequired()
+            .HasMaxLength(100);
+
+        builder.Property(u => u.Apellido)
+            .IsRequired()
+            .HasMaxLength(100);
+
+        // Mapeo del Objeto de Valor Email
+        builder.Property(u => u.Email)
+            .HasConversion(
+                email => email.Value,
+                value => Email.From(value))
+            .IsRequired()
+            .HasMaxLength(150);
+            
+        builder.HasIndex(u => u.Email).IsUnique();
+    }
+}
+```
+
+---
+
+## 5. Capa de Presentación (Controladores / API Endpoints)
+
+Es el punto de entrada de la aplicación HTTP. Recibe las solicitudes web, delega el trabajo al mediador de la Capa de Aplicación, y devuelve el código de estado HTTP adecuado.
+
+### Reglas Clave:
+- No se realiza lógica de negocio ni de validación compleja aquí.
+- Los controladores o mapeadores de Endpoints inyectan `ISender` (de MediatR) y despachan los comandos.
+
+#### Ejemplo de Controlador (`Controllers/UsuariosController.cs`):
+```csharp
+using Microsoft.AspNetCore.Mvc;
+using MediatR;
+using Api.Application.Features.Usuarios.CrearUsuario;
+
+namespace Api.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class UsuariosController(ISender sender) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Crear(CrearUsuarioCommand command, CancellationToken cancellationToken)
+    {
+        var usuarioId = await sender.Send(command, cancellationToken);
+        return CreatedAtAction(nameof(ObtenerPorId), new { id = usuarioId }, usuarioId);
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> ObtenerPorId(Guid id, CancellationToken cancellationToken)
+    {
+        // Despacharía a un ObtenerUsuarioPorIdQuery
+        return Ok();
+    }
+}
+```
+
+---
+
+## 6. Registro de Servicios (`Program.cs`)
+
+Para mantener el `Program.cs` limpio y modular, se recomienda crear métodos de extensión para registrar cada capa de la arquitectura.
+
+### Ejemplo:
+
+```csharp
+using Microsoft.EntityFrameworkCore;
+using FluentValidation;
+using Api.Application.Abstractions;
+using Api.Infrastructure.Data;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// 1. Registro de Controladores y OpenAPI
+builder.Services.AddControllers();
+builder.Services.AddOpenApi();
+
+// 2. Registro de Infraestructura (Base de datos referenciada por Aspire)
+builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("bd")));
+builder.Services.AddScoped<IApplicationDbContext>(provider => 
+    provider.GetRequiredService<ApplicationDbContext>());
+
+// 3. Registro de Aplicación (MediatR y FluentValidation)
+builder.Services.AddMediatR(cfg => {
+    cfg.RegisterServicesFromAssembly(typeof(Program).Assembly);
+    // Aquí se pueden agregar PipelineBehaviors para validación automática
+});
+builder.Services.AddValidatorsFromAssembly(typeof(Program).Assembly);
+
+var app = builder.Build();
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+}
+
+app.UseHttpsRedirection();
+app.UseAuthorization();
+app.MapControllers();
+
+app.Run();
+```
+
+---
+
+## 7. Directrices de Implementación Incremental
+
+Al crear nuevas funciones (Vertical Slices):
+1. **Dominio**: Define primero tus entidades y objetos de valor en `Domain/`.
+2. **Infraestructura (Datos)**: Crea la configuración de base de datos (`IEntityTypeConfiguration`) y aplica una nueva migración de EF Core si es necesario.
+3. **Aplicación (CQRS)**: Crea una carpeta dentro de `Application/Features/{NombreModulo}/{Operacion}/` y añade el Command/Query, Handler y Validator.
+4. **Controlador/Endpoint**: Expón el endpoint de la API llamando a `ISender.Send` con el comando/consulta correspondiente.
