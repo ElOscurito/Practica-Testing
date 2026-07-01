@@ -27,6 +27,7 @@ public sealed class Usuario : Entity<Guid>
     public string Nombre { get; private set; } = null!;
     public string Apellido { get; private set; } = null!;
     public Email Email { get; private set; } = null!;
+    public bool Eliminado { get; private set; } = false;
 
     public void ActualizarNombreYApellido(string nuevoNombre, string nuevoApellido)
     {
@@ -44,5 +45,10 @@ public sealed class Usuario : Entity<Guid>
     {
         ArgumentNullException.ThrowIfNull(nuevoEmail);
         Email = nuevoEmail;
+    }
+
+    public void Eliminar()
+    {
+        Eliminado = true;
     }
 }

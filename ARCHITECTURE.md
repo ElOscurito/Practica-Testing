@@ -26,6 +26,8 @@ Api/
 │   └── Features/                   # Vertical Slices (Archivos únicos por caso de uso)
 │       └── Usuarios/               # Módulo de Usuarios
 │           ├── CrearUsuario.cs     # Archivo único: Command, Validator, Handler
+│           ├── ActualizarUsuario.cs # Archivo único: Command, Validator, Handler
+│           ├── EliminarUsuario.cs  # Archivo único: Command, Validator, Handler
 │           ├── ObtenerUsuarioPorId.cs # Archivo único: Query, Handler, DTO
 │           └── ObtenerUsuarios.cs  # Archivo único: Query, Handler, DTO
 │

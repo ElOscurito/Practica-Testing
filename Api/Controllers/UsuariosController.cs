@@ -3,6 +3,8 @@ using MediatR;
 using Api.Application.Features.Usuarios.CrearUsuario;
 using Api.Application.Features.Usuarios.ObtenerUsuarios;
 using Api.Application.Features.Usuarios.ObtenerUsuarioPorId;
+using Api.Application.Features.Usuarios.ActualizarUsuario;
+using Api.Application.Features.Usuarios.EliminarUsuario;
 
 namespace Api.Controllers;
 
@@ -54,5 +56,53 @@ public class UsuariosController(ISender sender) : ControllerBase
         var query = new ObtenerUsuariosQuery();
         var usuarios = await sender.Send(query, cancellationToken);
         return Ok(usuarios);
+    }
+
+    [HttpPut("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest, Type = typeof(string))]
+    [ProducesResponseType(StatusCodes.Status404NotFound, Type = typeof(string))]
+    public async Task<IActionResult> Actualizar(Guid id, [FromBody] ActualizarUsuarioCommand command, CancellationToken cancellationToken)
+    {
+        if (id != command.Id)
+        {
+            return BadRequest("El ID de la ruta no coincide con el ID del cuerpo.");
+        }
+
+        try
+        {
+            await sender.Send(command, cancellationToken);
+            return NoContent();
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+        catch (FluentValidation.ValidationException ex)
+        {
+            var errores = ex.Errors.Select(e => e.ErrorMessage);
+            return BadRequest(errores);
+        }
+    }
+
+    [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound, Type = typeof(string))]
+    public async Task<IActionResult> Eliminar(Guid id, CancellationToken cancellationToken)
+    {
+        var command = new EliminarUsuarioCommand(id);
+        try
+        {
+            await sender.Send(command, cancellationToken);
+            return NoContent();
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
     }
 }
