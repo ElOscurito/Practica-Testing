@@ -1,10 +1,14 @@
 using MediatR;
 using Microsoft.EntityFrameworkCore;
-using Api.Application.Abstractions;
+using Api.Infrastructure.Data;
 
 namespace Api.Application.Features.Usuarios.ObtenerUsuarios;
 
-public sealed class ObtenerUsuariosQueryHandler(IApplicationDbContext dbContext) 
+public record ObtenerUsuariosQuery : IRequest<IReadOnlyList<UsuarioDto>>;
+
+public record UsuarioDto(Guid Id, string Nombre, string Apellido);
+
+public sealed class ObtenerUsuariosQueryHandler(ApplicationDbContext dbContext)
     : IRequestHandler<ObtenerUsuariosQuery, IReadOnlyList<UsuarioDto>>
 {
     public async Task<IReadOnlyList<UsuarioDto>> Handle(ObtenerUsuariosQuery request, CancellationToken cancellationToken)
@@ -14,8 +18,7 @@ public sealed class ObtenerUsuariosQueryHandler(IApplicationDbContext dbContext)
             .Select(u => new UsuarioDto(
                 u.Id,
                 u.Nombre,
-                u.Apellido,
-                u.Email.Value
+                u.Apellido
             ))
             .ToListAsync(cancellationToken);
 

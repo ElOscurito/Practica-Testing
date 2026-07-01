@@ -12,12 +12,11 @@ Este proyecto sigue una **Clean Architecture (Arquitectura Limpia) simplificada 
   
 - **Aplicación (`Application/`)**:
   - Organizada en **Vertical Slices (Rebanadas Verticales)** en la carpeta `Application/Features/`.
-  - Cada slice debe residir en su propia carpeta (por ejemplo, `Application/Features/Users/CreateUser/`) y agrupar el comando/consulta (`Command`/`Query`), el manejador (`CommandHandler`/`QueryHandler`), el validador de FluentValidation y el DTO de respuesta si aplica.
+  - Cada slice debe residir en **un solo archivo** (por ejemplo, `Application/Features/Usuarios/CrearUsuario.cs`) y agrupar todo lo necesario: el comando/consulta (`Command`/`Query`), el manejador (`CommandHandler`/`QueryHandler`), el validador de FluentValidation y el DTO de respuesta.
   - La comunicación se maneja vía **MediatR**.
-  - Las dependencias con el exterior se definen mediante interfaces en `Application/Abstractions/`.
+  - Los casos de uso (handlers) consumen directamente `ApplicationDbContext` para simplificar y acelerar el acceso a datos. Las interfaces en `Application/Abstractions/` quedan reservadas para otras integraciones externas.
   
 - **Infraestructura (`Infrastructure/`)**:
-  - Implementa las interfaces de `Application/Abstractions/`.
   - Contiene la configuración de acceso a datos (`Infrastructure/Data/`) con EF Core.
   - Todo mapeo de entidades se realiza con `IEntityTypeConfiguration<T>` en clases separadas dentro de `Infrastructure/Data/Configurations/`.
   

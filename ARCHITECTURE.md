@@ -21,17 +21,12 @@ Api/
 │   └── Events/                     # Eventos de dominio
 │
 ├── Application/                    # Capa de Aplicación (Lógica de Negocio y CQRS)
-│   ├── Abstractions/               # Interfaces (Interfaces de Repositorios, Servicios, etc.)
+│   ├── Abstractions/               # Interfaces (Servicios externos, etc.)
 │   ├── Behaviors/                  # Pipelines de MediatR (Validación, Logging, Transacciones)
-│   └── Features/                   # Vertical Slices (Agrupadas por característica/entidad)
-│       └── Users/                  # Ejemplo: Dominio de Usuarios
-│           ├── CreateUser/         # Comando para crear un usuario (Vertical Slice)
-│           │   ├── CreateUserCommand.cs
-│           │   ├── CreateUserCommandHandler.cs
-│           │   ├── CreateUserValidator.cs
-│           │   └── CreateUserResponse.cs
-│           ├── GetUserById/        # Consulta por ID
-│           └── ...
+│   └── Features/                   # Vertical Slices (Archivos únicos por caso de uso)
+│       └── Usuarios/               # Módulo de Usuarios
+│           ├── CrearUsuario.cs     # Archivo único: Command, Validator, Handler
+│           └── ObtenerUsuarios.cs  # Archivo único: Query, Handler, DTO
 │
 ├── Infrastructure/                 # Capa de Infraestructura (Implementaciones Externas)
 │   ├── Data/                       # Persistencia de Datos (EF Core, Dapper)
@@ -198,26 +193,23 @@ Cada funcionalidad de negocio (por ejemplo, "Crear Usuario", "Actualizar Perfil"
 ### Reglas Clave:
 - Usamos **MediatR** para despachar los comandos y las consultas.
 - Usamos **FluentValidation** para la validación de los datos entrantes (Comandos).
-- Las dependencias externas (bases de datos, servicios de correo, etc.) se acceden mediante interfaces definidas en `Application/Abstractions/`.
+- Los casos de uso (handlers) consumen directamente `ApplicationDbContext` para simplificar y acelerar el acceso a datos.
 
-### Ejemplo de Vertical Slice (`Application/Features/Users/CreateUser`):
+### Ejemplo de Vertical Slice en un Solo Archivo (`Application/Features/Usuarios/CrearUsuario.cs`):
 
-#### 1. Comando (`CrearUsuarioCommand.cs`):
 ```csharp
 using MediatR;
+using FluentValidation;
+using Microsoft.EntityFrameworkCore;
+using Api.Infrastructure.Data;
+using Api.Domain.Entities;
+using Api.Domain.ValueObjects;
 
 namespace Api.Application.Features.Usuarios.CrearUsuario;
 
 public record CrearUsuarioCommand(string Nombre, string Apellido, string Email) : IRequest<Guid>;
-```
 
-#### 2. Validador (`CrearUsuarioValidator.cs`):
-```csharp
-using FluentValidation;
-
-namespace Api.Application.Features.Usuarios.CrearUsuario;
-
-public class CrearUsuarioValidator : AbstractValidator<CrearUsuarioCommand>
+public sealed class CrearUsuarioValidator : AbstractValidator<CrearUsuarioCommand>
 {
     public CrearUsuarioValidator()
     {
@@ -226,24 +218,22 @@ public class CrearUsuarioValidator : AbstractValidator<CrearUsuarioCommand>
         RuleFor(x => x.Email).NotEmpty().EmailAddress();
     }
 }
-```
 
-#### 3. Manejador del Comando (`CrearUsuarioCommandHandler.cs`):
-```csharp
-using MediatR;
-using Api.Application.Abstractions;
-using Api.Domain.Entities;
-using Api.Domain.ValueObjects;
-
-namespace Api.Application.Features.Usuarios.CrearUsuario;
-
-public class CrearUsuarioCommandHandler(IApplicationDbContext dbContext) 
+public sealed class CrearUsuarioCommandHandler(ApplicationDbContext dbContext) 
     : IRequestHandler<CrearUsuarioCommand, Guid>
 {
     public async Task<Guid> Handle(CrearUsuarioCommand request, CancellationToken cancellationToken)
     {
         var email = Email.From(request.Email);
         
+        var emailExiste = await dbContext.Usuarios
+            .AnyAsync(u => u.Email == email, cancellationToken);
+
+        if (emailExiste)
+        {
+            throw new InvalidOperationException($"El correo electrónico '{request.Email}' ya está registrado.");
+        }
+
         var usuario = new Usuario(
             Guid.NewGuid(), 
             request.Nombre, 
@@ -270,30 +260,15 @@ Implementa todos los detalles técnicos que comunican a la aplicación con el ex
 
 ### Ejemplo de Infraestructura:
 
-#### Interfaz de Persistencia (`Application/Abstractions/IApplicationDbContext.cs`):
-```csharp
-using Microsoft.EntityFrameworkCore;
-using Api.Domain.Entities;
-
-namespace Api.Application.Abstractions;
-
-public interface IApplicationDbContext
-{
-    DbSet<Usuario> Usuarios { get; }
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
-}
-```
-
 #### Contexto de EF Core (`Infrastructure/Data/ApplicationDbContext.cs`):
 ```csharp
 using Microsoft.EntityFrameworkCore;
-using Api.Application.Abstractions;
 using Api.Domain.Entities;
 
 namespace Api.Infrastructure.Data;
 
 public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options) 
-    : DbContext(options), IApplicationDbContext
+    : DbContext(options)
 {
     public DbSet<Usuario> Usuarios => Set<Usuario>();
 

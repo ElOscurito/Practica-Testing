@@ -1,15 +1,10 @@
 using FluentValidation;
-using Api.Application.Abstractions;
 using Api.Infrastructure.Data;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // 1. Registro de base de datos con la integración de Aspire SQL Server Client
 builder.AddSqlServerDbContext<ApplicationDbContext>("bd");
-
-// Registrar la interfaz para desacoplamiento arquitectónico
-builder.Services.AddScoped<IApplicationDbContext>(provider => 
-    provider.GetRequiredService<ApplicationDbContext>());
 
 // 2. Registro de MediatR
 builder.Services.AddMediatR(cfg => 
